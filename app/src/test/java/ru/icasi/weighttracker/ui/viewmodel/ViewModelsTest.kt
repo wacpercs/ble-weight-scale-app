@@ -1,3 +1,5 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
 package ru.icasi.weighttracker.ui.viewmodel
 
 import kotlinx.coroutines.flow.first
@@ -5,8 +7,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import ru.icasi.weighttracker.domain.model.ScaleCommand
 import ru.icasi.weighttracker.domain.model.TimePeriod
 import ru.icasi.weighttracker.domain.model.WeightUnit
 import ru.icasi.weighttracker.testutil.FakeScaleConnectionManager
@@ -77,6 +81,26 @@ class ViewModelsTest {
         val updated = vm.uiState.first { it.profile.heightCm == 250f }
         assertEquals(250f, updated.profile.heightCm, 0.01f)
         assertEquals("Никитин Н.Д.", updated.profile.name)
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `dashboard viewmodel forwards PV-26K commands and polling toggles`() = runTest(UnconfinedTestDispatcher()) {
+        val repo = createTestRepository()
+        repo.ensureDefaultProfile()
+        val fakeBle = FakeScaleConnectionManager()
+        val vm = DashboardViewModel(repo, fakeBle)
+        val collectJob = backgroundScope.launch { vm.uiState.collect { } }
+
+        vm.sendScaleCommand(ScaleCommand.REQUEST_WEIGHT)
+        vm.sendScaleCommand(ScaleCommand.SET_TARE)
+        vm.setAutoPollEnabled(true)
+        vm.setAppendCrLfToCommands(true)
+
+        val updated = vm.uiState.first { it.autoPollEnabled && it.appendCrLfToCommands }
+        assertTrue(updated.autoPollEnabled)
+        assertTrue(updated.appendCrLfToCommands)
+        assertEquals(listOf(ScaleCommand.REQUEST_WEIGHT, ScaleCommand.SET_TARE), fakeBle.sentCommands)
         collectJob.cancel()
     }
 }

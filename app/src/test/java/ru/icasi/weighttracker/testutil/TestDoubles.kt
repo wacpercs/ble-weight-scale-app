@@ -24,6 +24,7 @@ import ru.icasi.weighttracker.data.local.WeightRecordEntity
 import ru.icasi.weighttracker.data.repository.WeightRepository
 import ru.icasi.weighttracker.domain.model.ConnectionState
 import ru.icasi.weighttracker.domain.model.DiscoveredScaleDevice
+import ru.icasi.weighttracker.domain.model.ScaleCommand
 import ru.icasi.weighttracker.domain.model.ScaleMeasurement
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -109,14 +110,23 @@ class FakeWeightRecordDao : WeightRecordDao {
 class FakeScaleConnectionManager : ScaleConnectionManager {
     override val connectionState = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
     override val discoveredDevices = MutableStateFlow<List<DiscoveredScaleDevice>>(emptyList())
+    override val pairedClassicDevices = MutableStateFlow<List<DiscoveredScaleDevice>>(emptyList())
     private val _measurements = MutableSharedFlow<ScaleMeasurement>(extraBufferCapacity = 8)
     override val measurements: SharedFlow<ScaleMeasurement> = _measurements
+    override val autoPollEnabled = MutableStateFlow(false)
+    override val appendCrLfToCommands = MutableStateFlow(false)
 
     var simulatedWeighInCalls = 0
     var scanStartedCalls = 0
+    var refreshPairedCalls = 0
+    val sentCommands = mutableListOf<ScaleCommand>()
 
     override fun isBluetoothSupported(): Boolean = true
     override fun isBluetoothEnabled(): Boolean = true
+    override fun refreshPairedDevices() {
+        refreshPairedCalls++
+    }
+
     override fun startScan() {
         scanStartedCalls++
         connectionState.value = ConnectionState.Scanning
@@ -136,6 +146,15 @@ class FakeScaleConnectionManager : ScaleConnectionManager {
 
     override fun startSimulatedWeighIn(referenceWeightKg: Float?) {
         simulatedWeighInCalls++
+    }
+
+    override fun sendCommand(command: ScaleCommand) {
+        sentCommands.add(command)
+    }
+
+    override fun updateCommandSettings(autoPoll: Boolean, appendCrLf: Boolean) {
+        autoPollEnabled.value = autoPoll
+        appendCrLfToCommands.value = appendCrLf
     }
 
     override fun clearError() {

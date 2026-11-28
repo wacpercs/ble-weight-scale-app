@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import ru.icasi.weighttracker.data.ble.AndroidBleScaleManager
+import ru.icasi.weighttracker.data.ble.AndroidClassicSppManager
 import ru.icasi.weighttracker.data.ble.CompositeScaleConnectionManager
 import ru.icasi.weighttracker.data.ble.ScaleConnectionManager
 import ru.icasi.weighttracker.data.export.CsvExporter
@@ -28,7 +29,8 @@ class AppContainer(context: Context) {
     )
 
     val connectionManager: ScaleConnectionManager = CompositeScaleConnectionManager(
-        bleManager = AndroidBleScaleManager(context)
+        bleManager = AndroidBleScaleManager(context),
+        sppManager = AndroidClassicSppManager(context)
     )
 
     val csvExporter: CsvExporter = CsvExporter()

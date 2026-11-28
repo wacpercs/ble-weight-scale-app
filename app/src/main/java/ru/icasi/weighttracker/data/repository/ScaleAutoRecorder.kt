@@ -37,7 +37,9 @@ class ScaleAutoRecorder(
     }
 
     internal suspend fun handleMeasurement(measurement: ScaleMeasurement): Boolean {
-        if (!measurement.isStabilized) {
+        val isOverload = measurement.telemetry?.isOverload == true
+        val belowMinWeight = measurement.weightKg < BleConstants.MIN_VALID_WEIGHT_KG
+        if (!measurement.isStabilized || isOverload || belowMinWeight) {
             return false
         }
         val previousWeight = lastSavedWeightKg
@@ -55,7 +57,7 @@ class ScaleAutoRecorder(
 
         val protocol = when (measurement.source) {
             MeasurementSource.SIMULATOR -> ScaleProtocolType.SIMULATOR
-            MeasurementSource.BLE -> resolveProtocolForDevice(measurement.deviceMac)
+            MeasurementSource.BLE -> resolveProtocolForDevice(measurement.deviceMac, measurement.telemetry != null)
             MeasurementSource.MANUAL -> ScaleProtocolType.UNKNOWN
         }
         repository.saveScaleMeasurement(
@@ -67,10 +69,13 @@ class ScaleAutoRecorder(
         return true
     }
 
-    private fun resolveProtocolForDevice(mac: String): ScaleProtocolType {
+    private fun resolveProtocolForDevice(mac: String, hasPv26kTelemetry: Boolean): ScaleProtocolType {
+        val sppMatch = connectionManager.pairedClassicDevices.value.firstOrNull { it.macAddress == mac }
+        if (sppMatch != null) return sppMatch.protocolType
+
         val discovered = connectionManager.discoveredDevices.value.firstOrNull { it.macAddress == mac }
-        return discovered?.protocolType?.takeIf { it != ScaleProtocolType.UNKNOWN }
-            ?: ScaleProtocolType.WSS_0x181D
+        val known = discovered?.protocolType?.takeIf { it != ScaleProtocolType.UNKNOWN }
+        return known ?: if (hasPv26kTelemetry) ScaleProtocolType.PV26K_BLE_UART else ScaleProtocolType.WSS_0x181D
     }
 
     private companion object {

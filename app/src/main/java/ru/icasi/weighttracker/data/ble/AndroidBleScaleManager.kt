@@ -9,6 +9,7 @@ import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
@@ -30,6 +31,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import ru.icasi.weighttracker.domain.model.ConnectionState
 import ru.icasi.weighttracker.domain.model.DiscoveredScaleDevice
+import ru.icasi.weighttracker.domain.model.MeasurementSource
 import ru.icasi.weighttracker.domain.model.ScaleMeasurement
 import ru.icasi.weighttracker.domain.model.ScaleProtocolType
 import java.util.UUID
@@ -57,7 +59,10 @@ class AndroidBleScaleManager(
     val measurements: SharedFlow<ScaleMeasurement> = _measurements.asSharedFlow()
 
     private val foundMap = linkedMapOf<String, DiscoveredScaleDevice>()
+    private val uartFrameBuffer = Pv26kFrameBuffer()
     private var activeGatt: BluetoothGatt? = null
+    private var uartWriteChar: BluetoothGattCharacteristic? = null
+    private var uartNotifyUuid: UUID? = null
     private var scanTimeoutJob: Job? = null
     private var isScanning = false
 
@@ -65,9 +70,26 @@ class AndroidBleScaleManager(
 
     fun isBluetoothEnabled(): Boolean = bluetoothAdapter?.isEnabled == true
 
-    private fun hasScanPermission(): Boolean = hasBleScanPermission(context)
-
-    private fun hasConnectPermission(): Boolean = hasBleConnectPermission(context)
+    @SuppressLint("MissingPermission")
+    private fun handleScanResult(result: ScanResult) {
+        val device = result.device ?: return
+        val address = device.address ?: return
+        val advertisedName = if (hasBleConnectPermission(context)) {
+            device.name ?: result.scanRecord?.deviceName
+        } else {
+            result.scanRecord?.deviceName
+        }
+        val serviceUuids = result.scanRecord?.serviceUuids?.map { it.uuid }.orEmpty()
+        val item = buildDiscoveredDevice(
+            address = address,
+            advertisedName = advertisedName,
+            rssi = result.rssi,
+            serviceUuids = serviceUuids
+        )
+        foundMap[address] = item
+        _discoveredDevices.value = foundMap.values
+            .sortedWith(compareByDescending<DiscoveredScaleDevice> { it.isSupportedScale }.thenByDescending { it.rssi })
+    }
 
     private val scanCallback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
@@ -87,27 +109,6 @@ class AndroidBleScaleManager(
     }
 
     @SuppressLint("MissingPermission")
-    private fun handleScanResult(result: ScanResult) {
-        val device = result.device ?: return
-        val address = device.address ?: return
-        val advertisedName = if (hasConnectPermission()) {
-            device.name ?: result.scanRecord?.deviceName
-        } else {
-            result.scanRecord?.deviceName
-        }
-        val serviceUuids = result.scanRecord?.serviceUuids?.map { it.uuid }.orEmpty()
-        val item = buildDiscoveredDevice(
-            address = address,
-            advertisedName = advertisedName,
-            rssi = result.rssi,
-            serviceUuids = serviceUuids
-        )
-        foundMap[address] = item
-        _discoveredDevices.value = foundMap.values
-            .sortedWith(compareByDescending<DiscoveredScaleDevice> { it.isSupportedScale }.thenByDescending { it.rssi })
-    }
-
-    @SuppressLint("MissingPermission")
     fun startScan() {
         val adapter = bluetoothAdapter
         if (adapter == null) {
@@ -118,7 +119,7 @@ class AndroidBleScaleManager(
             _connectionState.value = ConnectionState.Error("Включите Bluetooth для поиска весов")
             return
         }
-        if (!hasScanPermission()) {
+        if (!hasBleScanPermission(context)) {
             _connectionState.value = ConnectionState.Error("Не выдано разрешение на сканирование Bluetooth")
             return
         }
@@ -159,7 +160,7 @@ class AndroidBleScaleManager(
         scanTimeoutJob = null
         if (!isScanning) return
         isScanning = false
-        if (!hasScanPermission()) return
+        if (!hasBleScanPermission(context)) return
         try {
             bluetoothAdapter?.bluetoothLeScanner?.stopScan(scanCallback)
         } catch (_: SecurityException) {
@@ -173,7 +174,7 @@ class AndroidBleScaleManager(
             _connectionState.value = ConnectionState.Error("Bluetooth недоступен")
             return
         }
-        if (!hasConnectPermission()) {
+        if (!hasBleConnectPermission(context)) {
             _connectionState.value = ConnectionState.Error("Не выдано разрешение на подключение Bluetooth")
             return
         }
@@ -209,11 +210,41 @@ class AndroidBleScaleManager(
     }
 
     @SuppressLint("MissingPermission")
+    fun sendCommand(bytes: ByteArray): Boolean {
+        val gatt = activeGatt ?: return false
+        val writeChar = uartWriteChar ?: return false
+        if (!hasBleConnectPermission(context)) return false
+        return try {
+            val writeType = if ((writeChar.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0) {
+                BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+            } else {
+                BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                gatt.writeCharacteristic(writeChar, bytes, writeType) == BluetoothStatusCodes.SUCCESS
+            } else {
+                @Suppress("DEPRECATION")
+                writeChar.writeType = writeType
+                @Suppress("DEPRECATION")
+                writeChar.value = bytes
+                @Suppress("DEPRECATION")
+                gatt.writeCharacteristic(writeChar)
+            }
+        } catch (_: SecurityException) {
+            false
+        }
+    }
+
+    @SuppressLint("MissingPermission")
     private fun closeActiveGatt() {
-        val gatt = activeGatt ?: return
+        val gatt = activeGatt
         activeGatt = null
+        uartWriteChar = null
+        uartNotifyUuid = null
+        uartFrameBuffer.clear()
+        if (gatt == null) return
         try {
-            if (hasConnectPermission()) {
+            if (hasBleConnectPermission(context)) {
                 gatt.disconnect()
                 gatt.close()
             }
@@ -236,7 +267,7 @@ class AndroidBleScaleManager(
                 when (newState) {
                     BluetoothProfile.STATE_CONNECTED -> {
                         _connectionState.value = ConnectionState.Connected(deviceName, macAddress)
-                        if (hasConnectPermission()) {
+                        if (hasBleConnectPermission(context)) {
                             gatt.discoverServices()
                         }
                     }
@@ -254,14 +285,29 @@ class AndroidBleScaleManager(
                     _connectionState.value = ConnectionState.Error("Не удалось получить сервисы весов")
                     return
                 }
-                val targetChar = findWeightCharacteristic(gatt)
-                if (targetChar == null) {
-                    _connectionState.value = ConnectionState.Error(
-                        "Весы не поддерживают стандартные BLE-сервисы (0x181D / 0x181B)"
-                    )
+                val standardChar = findWeightCharacteristic(gatt)
+                if (standardChar != null) {
+                    uartWriteChar = null
+                    uartNotifyUuid = null
+                    enableCharacteristicSubscription(gatt, standardChar)
                     return
                 }
-                enableCharacteristicSubscription(gatt, targetChar)
+                val uartEndpoints = findUartEndpoints(gatt)
+                if (uartEndpoints != null) {
+                    uartNotifyUuid = uartEndpoints.notifyChar.uuid
+                    uartWriteChar = uartEndpoints.writeChar
+                    uartFrameBuffer.clear()
+                    _connectionState.value = ConnectionState.Connected(
+                        deviceName = deviceName,
+                        macAddress = macAddress,
+                        supportsCommands = uartEndpoints.writeChar != null
+                    )
+                    enableCharacteristicSubscription(gatt, uartEndpoints.notifyChar)
+                    return
+                }
+                _connectionState.value = ConnectionState.Error(
+                    "Весы не поддерживают стандартный BLE (0x181D/0x181B) или BLE UART"
+                )
             }
 
             @Deprecated("Deprecated in API 33")
@@ -288,7 +334,7 @@ class AndroidBleScaleManager(
         gatt: BluetoothGatt,
         characteristic: BluetoothGattCharacteristic
     ) {
-        if (!hasConnectPermission()) return
+        if (!hasBleConnectPermission(context)) return
         gatt.setCharacteristicNotification(characteristic, true)
         val descriptor = characteristic.getDescriptor(BleConstants.CCCD_DESCRIPTOR_UUID) ?: return
         val supportsIndication =
@@ -314,14 +360,40 @@ class AndroidBleScaleManager(
         macAddress: String,
         deviceName: String
     ) {
+        if (uartNotifyUuid == characteristicUuid) {
+            val frames = uartFrameBuffer.append(bytes)
+            for (frame in frames) {
+                val parsed = Pv26kProtocolCodec.parseFrame(
+                    rawFrame = frame,
+                    deviceMac = macAddress,
+                    deviceName = deviceName,
+                    source = MeasurementSource.BLE
+                ) ?: continue
+                _connectionState.value = ConnectionState.Measuring(
+                    deviceName = deviceName,
+                    macAddress = macAddress,
+                    measurement = parsed,
+                    supportsCommands = uartWriteChar != null
+                )
+                _measurements.tryEmit(parsed)
+            }
+            return
+        }
         val parsed = parserRegistry.parse(characteristicUuid, bytes, macAddress, deviceName) ?: return
         _connectionState.value = ConnectionState.Measuring(deviceName, macAddress, parsed)
         _measurements.tryEmit(parsed)
     }
 }
 
+private data class BleUartEndpoints(
+    val notifyChar: BluetoothGattCharacteristic,
+    val writeChar: BluetoothGattCharacteristic?
+)
+
 private const val SCAN_TIMEOUT_MS = 12_000L
-private val SCALE_KEYWORDS = listOf("scale", "mi scale", "miscale", "yunmai", "picooc", "okok", "вес", "asi")
+private val SCALE_KEYWORDS = listOf(
+    "scale", "mi scale", "miscale", "yunmai", "picooc", "okok", "вес", "asi", "пв-26", "pv-26", "pv26"
+)
 
 private fun hasBleScanPermission(context: Context): Boolean =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -343,6 +415,8 @@ private fun hasBleConnectPermission(context: Context): Boolean =
 private fun detectProtocolType(uuids: List<UUID>): ScaleProtocolType = when {
     BleConstants.WEIGHT_SCALE_SERVICE_UUID in uuids -> ScaleProtocolType.WSS_0x181D
     BleConstants.BODY_COMPOSITION_SERVICE_UUID in uuids -> ScaleProtocolType.BCS_0x181B
+    BleConstants.NUS_SERVICE_UUID in uuids -> ScaleProtocolType.PV26K_BLE_UART
+    BleConstants.HM10_SERVICE_UUID in uuids -> ScaleProtocolType.PV26K_BLE_UART
     else -> ScaleProtocolType.UNKNOWN
 }
 
@@ -356,12 +430,17 @@ private fun buildDiscoveredDevice(
     val isScaleName = advertisedName.orEmpty().lowercase().let { name ->
         SCALE_KEYWORDS.any { keyword -> name.contains(keyword) }
     }
+    val resolvedProtocol = if (protocolType == ScaleProtocolType.UNKNOWN && isScaleName) {
+        ScaleProtocolType.PV26K_BLE_UART
+    } else {
+        protocolType
+    }
     return DiscoveredScaleDevice(
         macAddress = address,
         name = advertisedName?.takeIf { it.isNotBlank() } ?: "BLE-устройство",
         rssi = rssi,
-        protocolType = protocolType,
-        isSupportedScale = protocolType != ScaleProtocolType.UNKNOWN || isScaleName
+        protocolType = resolvedProtocol,
+        isSupportedScale = resolvedProtocol != ScaleProtocolType.UNKNOWN || isScaleName
     )
 }
 
@@ -372,4 +451,43 @@ private fun findWeightCharacteristic(gatt: BluetoothGatt): BluetoothGattCharacte
 
     return gatt.getService(BleConstants.BODY_COMPOSITION_SERVICE_UUID)
         ?.getCharacteristic(BleConstants.BODY_COMPOSITION_CHAR_UUID)
+}
+
+private fun findUartEndpoints(gatt: BluetoothGatt): BleUartEndpoints? {
+    val nusService = gatt.getService(BleConstants.NUS_SERVICE_UUID)
+    val nusTx = nusService?.getCharacteristic(BleConstants.NUS_TX_CHAR_UUID)
+    if (nusTx != null) {
+        return BleUartEndpoints(
+            notifyChar = nusTx,
+            writeChar = nusService.getCharacteristic(BleConstants.NUS_RX_CHAR_UUID)
+        )
+    }
+
+    val hmService = gatt.getService(BleConstants.HM10_SERVICE_UUID)
+    val hmChar = hmService?.getCharacteristic(BleConstants.HM10_CHAR_UUID)
+    if (hmChar != null) {
+        return BleUartEndpoints(notifyChar = hmChar, writeChar = hmChar)
+    }
+
+    return findCustomUartFallback(gatt)
+}
+
+private fun findCustomUartFallback(gatt: BluetoothGatt): BleUartEndpoints? {
+    for (service in gatt.services) {
+        val chars = service.characteristics
+        val notifyChar = chars.firstOrNull { ch ->
+            val props = ch.properties
+            (props and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0 ||
+                (props and BluetoothGattCharacteristic.PROPERTY_INDICATE) != 0
+        } ?: continue
+        val writeChar = chars.firstOrNull { ch ->
+            val props = ch.properties
+            (props and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0 ||
+                (props and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0
+        }
+        if (writeChar != null) {
+            return BleUartEndpoints(notifyChar = notifyChar, writeChar = writeChar)
+        }
+    }
+    return null
 }

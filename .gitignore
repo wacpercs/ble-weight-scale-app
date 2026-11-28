@@ -1,0 +1,27 @@
+# Practice documents (must stay local and never be pushed)
+*.docx
+~$*.docx
+Титульные листы/
+
+# Gradle & Android Studio
+.gradle/
+build/
+**/build/
+local.properties
+.idea/
+*.iml
+*.hprof
+.cxx/
+captures/
+.navigation/
+.externalNativeBuild/
+*.apk
+*.ap_
+*.aab
+*.dex
+*.class
+
+# OS & Logs
+.DS_Store
+Thumbs.db
+*.log

@@ -18,6 +18,7 @@ import ru.icasi.weighttracker.domain.model.ScaleProtocolType
 data class DevicesUiState(
     val connectionState: ConnectionState = ConnectionState.Disconnected,
     val discoveredDevices: List<DiscoveredScaleDevice> = emptyList(),
+    val pairedClassicDevices: List<DiscoveredScaleDevice> = emptyList(),
     val savedDevices: List<ScaleDevice> = emptyList(),
     val showOnlySupportedScales: Boolean = false,
     val bluetoothSupported: Boolean = true,
@@ -25,7 +26,7 @@ data class DevicesUiState(
 )
 
 /**
- * ViewModel экрана сканирования BLE-весов и управления подключением.
+ * ViewModel экрана сканирования BLE-весов, сопряжённых Bluetooth SPP и управления подключением.
  */
 class DevicesViewModel(
     private val repository: WeightRepository,
@@ -35,13 +36,26 @@ class DevicesViewModel(
     private val filterOnlySupported = MutableStateFlow(false)
     private val adapterRefreshTrigger = MutableStateFlow(0)
 
+    init {
+        connectionManager.refreshPairedDevices()
+    }
+
     val uiState: StateFlow<DevicesUiState> = combine(
         connectionManager.connectionState,
         connectionManager.discoveredDevices,
+        connectionManager.pairedClassicDevices,
         repository.observeDevices(),
         filterOnlySupported,
         adapterRefreshTrigger
-    ) { connState, discovered, saved, onlySupported, _ ->
+    ) { values ->
+        val connState = values[0] as ConnectionState
+        @Suppress("UNCHECKED_CAST")
+        val discovered = values[1] as List<DiscoveredScaleDevice>
+        @Suppress("UNCHECKED_CAST")
+        val paired = values[2] as List<DiscoveredScaleDevice>
+        @Suppress("UNCHECKED_CAST")
+        val saved = values[3] as List<ScaleDevice>
+        val onlySupported = values[4] as Boolean
         val filtered = if (onlySupported) {
             discovered.filter { it.isSupportedScale }
         } else {
@@ -50,6 +64,7 @@ class DevicesViewModel(
         DevicesUiState(
             connectionState = connState,
             discoveredDevices = filtered,
+            pairedClassicDevices = paired,
             savedDevices = saved,
             showOnlySupportedScales = onlySupported,
             bluetoothSupported = connectionManager.isBluetoothSupported(),
@@ -65,6 +80,7 @@ class DevicesViewModel(
     )
 
     fun refreshBluetoothState() {
+        connectionManager.refreshPairedDevices()
         adapterRefreshTrigger.value += 1
     }
 

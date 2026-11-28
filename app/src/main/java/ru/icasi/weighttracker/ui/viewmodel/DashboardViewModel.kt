@@ -11,6 +11,7 @@ import ru.icasi.weighttracker.data.ble.ScaleConnectionManager
 import ru.icasi.weighttracker.data.repository.WeightRepository
 import ru.icasi.weighttracker.domain.model.BmiResult
 import ru.icasi.weighttracker.domain.model.ConnectionState
+import ru.icasi.weighttracker.domain.model.ScaleCommand
 import ru.icasi.weighttracker.domain.model.UserProfile
 import ru.icasi.weighttracker.domain.model.WeightRecord
 import ru.icasi.weighttracker.domain.model.WeightStatistics
@@ -23,11 +24,13 @@ data class DashboardUiState(
     val recentRecords: List<WeightRecord> = emptyList(),
     val statistics: WeightStatistics = WeightStatistics(),
     val latestBmi: BmiResult? = null,
-    val connectionState: ConnectionState = ConnectionState.Disconnected
+    val connectionState: ConnectionState = ConnectionState.Disconnected,
+    val autoPollEnabled: Boolean = false,
+    val appendCrLfToCommands: Boolean = false
 )
 
 /**
- * ViewModel главного экрана: отображение последнего веса, ИМТ, живого взвешивания и ручного ввода.
+ * ViewModel главного экрана: отображение последнего веса, телеметрии ПВ-26К, команд и ручного ввода.
  */
 class DashboardViewModel(
     private val repository: WeightRepository,
@@ -37,8 +40,10 @@ class DashboardViewModel(
     val uiState: StateFlow<DashboardUiState> = combine(
         repository.observeProfile(),
         repository.observeWeightRecords(),
-        connectionManager.connectionState
-    ) { profile, records, connectionState ->
+        connectionManager.connectionState,
+        connectionManager.autoPollEnabled,
+        connectionManager.appendCrLfToCommands
+    ) { profile, records, connectionState, autoPoll, appendCrLf ->
         val latest = records.firstOrNull()
         val stats = WeightStatisticsCalculator.calculate(records, profile.targetWeightKg)
         val bmi = latest?.let { BmiCalculator.calculate(it.weightKg, profile.heightCm) }
@@ -50,7 +55,9 @@ class DashboardViewModel(
             recentRecords = previewAscending,
             statistics = stats,
             latestBmi = bmi,
-            connectionState = connectionState
+            connectionState = connectionState,
+            autoPollEnabled = autoPoll,
+            appendCrLfToCommands = appendCrLf
         )
     }.stateIn(
         scope = viewModelScope,
@@ -61,6 +68,24 @@ class DashboardViewModel(
     fun startSimulatedWeighIn() {
         val referenceKg = uiState.value.latestRecord?.weightKg ?: uiState.value.profile.targetWeightKg
         connectionManager.startSimulatedWeighIn(referenceKg)
+    }
+
+    fun sendScaleCommand(command: ScaleCommand) {
+        connectionManager.sendCommand(command)
+    }
+
+    fun setAutoPollEnabled(enabled: Boolean) {
+        connectionManager.updateCommandSettings(
+            autoPoll = enabled,
+            appendCrLf = connectionManager.appendCrLfToCommands.value
+        )
+    }
+
+    fun setAppendCrLfToCommands(enabled: Boolean) {
+        connectionManager.updateCommandSettings(
+            autoPoll = connectionManager.autoPollEnabled.value,
+            appendCrLf = enabled
+        )
     }
 
     fun disconnectScale() {
